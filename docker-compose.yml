@@ -1,0 +1,90 @@
+# Local database for development.
+#
+#   cp .env.example .env                    # once
+#   docker compose run --rm flyway migrate  # starts the DB if needed, waits until healthy, migrates + seeds
+#
+# Full reset (drops all local data):  scripts/db-reset.sh   or   scripts\db-reset.ps1
+name: szammam
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env first}
+      SZAMMAM_OWNER_PASSWORD: ${SZAMMAM_OWNER_PASSWORD:?copy .env.example to .env first}
+      SZAMMAM_APP_PASSWORD: ${SZAMMAM_APP_PASSWORD:?copy .env.example to .env first}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432"   # reachable from this computer only
+    volumes:
+      # PostgreSQL 18+ images keep data under /var/lib/postgresql (not .../data as in 17 and older)
+      - pgdata:/var/lib/postgresql
+      - ./db/bootstrap:/bootstrap:ro
+      - ./db/docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # -h localhost on purpose: during first-time init the server listens only on a unix socket,
+      # so this check stays red until roles, database and schema have been created.
+      test: ["CMD-SHELL", "pg_isready -h localhost -U szammam_owner -d szammam"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  flyway:
+    image: flyway/flyway:12
+    profiles: ["tools"]          # not started by "docker compose up"; run on demand
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      FLYWAY_URL: jdbc:postgresql://db:5432/szammam
+      FLYWAY_USER: szammam_owner
+      FLYWAY_PASSWORD: ${SZAMMAM_OWNER_PASSWORD}
+      FLYWAY_SCHEMAS: app
+      FLYWAY_DEFAULT_SCHEMA: app
+      # dev = schema migrations + dev seed. Other environments use only filesystem:/flyway/sql/migration
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql/migration,filesystem:/flyway/sql/seed
+      FLYWAY_CLEAN_DISABLED: "true"
+    volumes:
+      - ./db/migration:/flyway/sql/migration:ro
+      - ./db/seed/dev:/flyway/sql/seed:ro
+
+  # Optional web GUI:  docker compose --profile gui up -d   ->   http://localhost:5050
+  pgadmin:
+    image: dpage/pgadmin4:9
+    profiles: ["gui"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Required by the image; unused for login because SERVER_MODE is off.
+      PGADMIN_DEFAULT_EMAIL: dev@example.com
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-dev}
+      # Desktop mode: no pgAdmin login, no master password. Safe only because the port is bound to 127.0.0.1.
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      PGADMIN_CONFIG_ENABLE_PSQL: "True"
+      # Re-read db/pgadmin/servers.json on every start, so changes to it apply after a restart.
+      PGADMIN_REPLACE_SERVERS_ON_STARTUP: "True"
+      # pgAdmin copies this file on startup and uses it as its .pgpass (it sets the strict permissions libpq needs).
+      PGPASS_FILE: /config/pgpass
+    ports:
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+      - ./db/pgadmin/servers.json:/pgadmin4/servers.json:ro
+    configs:
+      - source: pgadmin-pgpass
+        target: /config/pgpass
+
+configs:
+  # Passwords for the pre-registered servers, generated from .env (needs Docker Compose 2.23.1 or newer).
+  pgadmin-pgpass:
+    content: |
+      db:5432:szammam:szammam_app:${SZAMMAM_APP_PASSWORD}
+      db:5432:szammam:szammam_owner:${SZAMMAM_OWNER_PASSWORD}
+
+volumes:
+  pgdata:
+  pgadmin-data:

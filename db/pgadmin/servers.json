@@ -1,0 +1,26 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "Szammam (app) - browse data",
+      "Group": "Szammam local",
+      "Host": "db",
+      "Port": 5432,
+      "MaintenanceDB": "szammam",
+      "Username": "szammam_app",
+      "SSLMode": "prefer",
+      "BGColor": "#E5F4E4",
+      "Comment": "Application role: read and change data, cannot change the schema. Use this one by default."
+    },
+    "2": {
+      "Name": "Szammam (owner) - inspect only",
+      "Group": "Szammam local",
+      "Host": "db",
+      "Port": 5432,
+      "MaintenanceDB": "szammam",
+      "Username": "szammam_owner",
+      "SSLMode": "prefer",
+      "BGColor": "#F9ECE7",
+      "Comment": "Schema owner. Sees flyway_schema_history. Never change the schema here: write a Flyway migration."
+    }
+  }
+}

@@ -1,0 +1,75 @@
+# Database CI: every change under db/ is applied to an empty PostgreSQL 18, migrated twice
+# (the second run must be a no-op), validated, and smoke-tested as the application role.
+name: database
+
+on:
+  pull_request:
+    paths:
+      - "db/**"
+      - "docker-compose.yml"
+      - ".github/workflows/database.yml"
+  push:
+    branches: [main]
+    paths:
+      - "db/**"
+      - ".github/workflows/database.yml"
+
+jobs:
+  migrate-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      # Throwaway CI-only credentials for a database that lives for one job.
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      OWNER_PASSWORD: ci-owner
+      APP_PASSWORD: ci-app
+      FLYWAY_IMAGE: flyway/flyway:12
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Bootstrap roles, database and schema
+        run: |
+          psql -v ON_ERROR_STOP=1 -d postgres \
+               -v owner_password="$OWNER_PASSWORD" -v app_password="$APP_PASSWORD" \
+               -f db/bootstrap/bootstrap.sql
+
+      - name: Flyway migrate (schema + dev seed)
+        run: ./db/ci/flyway.sh migrate
+
+      - name: Flyway migrate again (must apply nothing)
+        run: |
+          count() { psql -d szammam -At -c "SELECT count(*) FROM app.flyway_schema_history"; }
+          before=$(count)
+          ./db/ci/flyway.sh migrate
+          after=$(count)
+          echo "history rows before: $before, after: $after"
+          test "$before" = "$after"
+
+      - name: Flyway validate and info
+        run: |
+          ./db/ci/flyway.sh validate
+          ./db/ci/flyway.sh info
+
+      - name: Smoke test as the application role
+        env:
+          PGUSER: szammam_app
+          PGPASSWORD: ${{ env.APP_PASSWORD }}
+        run: psql -v ON_ERROR_STOP=1 -d szammam -f db/tests/smoke_test.sql
